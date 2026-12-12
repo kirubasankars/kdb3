@@ -444,7 +444,7 @@ To cut a release:
 2. `make tag` — creates annotated `v1.0.0` on a clean tree.
 3. `git push origin master && git push origin v1.0.0`
 
-Pushing `v*` runs [`.github/workflows/release.yml`](.github/workflows/release.yml): tests, a GitHub Release, and CGO binaries for `linux`/`darwin` × `amd64`/`arm64`.
+Pushing `v*` runs [`.github/workflows/release.yml`](.github/workflows/release.yml): tests, CGO binaries for `linux`/`darwin` × `amd64`/`arm64`, then one GitHub Release. The build does not receive a write token. A published release is not replaced; cut a new tag to ship a fix. Workflow dispatch can retry a tag that does not yet have a published release.
 
 ## License
 

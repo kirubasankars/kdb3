@@ -1,7 +1,13 @@
 name: Release
 
-# Native CGO builds (SQLite amalgamation) attached to a GitHub Release.
-# Push an annotated tag `v*` (see `make tag`) or re-upload via workflow_dispatch.
+# Builds an existing v* tag and publishes one GitHub Release.
+#
+# The tag is untrusted until it is checked: workflow_dispatch can pass a
+# branch name, and the checked-out tree (including the Makefile) runs in CI.
+# Jobs that execute that tree only have contents: read, and checkout does not
+# leave the token in git config. The publish job is the only job with
+# contents: write. It does not check out the repository and does not run
+# repository code. A published release is not modified; ship a new tag instead.
 
 on:
   push:
@@ -10,58 +16,96 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to upload binaries to (e.g. v1.0.0)
+        description: Existing release tag to publish (for example v1.2.3)
         required: true
         type: string
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  gate:
+    name: Validate tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      sha: ${{ steps.tag.outputs.sha }}
+    steps:
+      - name: Resolve tag
+        id: tag
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag="$INPUT_TAG"
+          else
+            if [ "$REF_TYPE" != "tag" ]; then
+              echo "refusing non-tag ref" >&2
+              exit 1
+            fi
+            tag="$REF_NAME"
+          fi
+          # One line, semver only. Rejects branch names, flags, newlines, and shell metacharacters.
+          case "$tag" in
+            *$'\n'*|*$'\r'*)
+              echo "refusing multiline tag" >&2
+              exit 1
+              ;;
+          esac
+          printf '%s\n' "$tag" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([-.][0-9A-Za-z.]+)?'
+          repo="https://github.com/kirubasankars/kdb3.git"
+          peeled="$(git ls-remote --tags "$repo" "refs/tags/${tag}^{}")"
+          if [ -n "$peeled" ]; then
+            sha="${peeled%%$'\t'*}"
+          else
+            raw="$(git ls-remote --tags "$repo" "refs/tags/${tag}")"
+            sha="${raw%%$'\t'*}"
+          fi
+          printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{40}$'
+          if [ -n "$(git ls-remote --heads "$repo" "refs/heads/${tag}")" ]; then
+            echo "refusing tag name that is also a branch" >&2
+            exit 1
+          fi
+          {
+            echo "tag=${tag}"
+            echo "sha=${sha}"
+          } >> "$GITHUB_OUTPUT"
+
   test:
     name: Test
+    needs: gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 1
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.22"
+          cache: false
 
       - name: CI
         run: make ci
 
-  prepare:
-    name: Prepare release
-    needs: test
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.tag.outputs.tag }}
-    steps:
-      - id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/checkout@v4
-        if: github.event_name == 'push'
-
-      - name: Create GitHub Release
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${{ steps.tag.outputs.tag }}" \
-            --title "${{ steps.tag.outputs.tag }}" \
-            --generate-notes \
-            --verify-tag
-
   build:
     name: ${{ matrix.goos }}-${{ matrix.goarch }}
-    needs: prepare
+    needs: [gate, test]
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -79,58 +123,107 @@ jobs:
             goos: darwin
             goarch: amd64
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 1
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.22"
+          cache: false
 
       - name: Install Linux build deps
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y gcc
 
-      - name: Build
+      - name: Build archive
         env:
-          CGO_ENABLED: "1"
+          TAG: ${{ needs.gate.outputs.tag }}
+          SOURCE_SHA: ${{ needs.gate.outputs.sha }}
+          GOOS_NAME: ${{ matrix.goos }}
+          GOARCH_NAME: ${{ matrix.goarch }}
         run: |
-          VERSION="${{ needs.prepare.outputs.tag }}"
-          VERSION="${VERSION#v}"
-          GIT_HASH="$(git rev-parse --short HEAD)"
-          OUT="kdb3-v${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}"
-          make build VERSION="$VERSION" GIT_HASH="$GIT_HASH"
-          tar -czf "${OUT}.tar.gz" kdb3 LICENSE README.md
-          shasum -a 256 "${OUT}.tar.gz" | awk '{print $1}' > "${OUT}.tar.gz.sha256"
-          echo "ASSET_BASE=${OUT}" >> "$GITHUB_ENV"
+          set -euo pipefail
+          version="${TAG#v}"
+          short="${SOURCE_SHA:0:7}"
+          out="kdb3-${TAG}-${GOOS_NAME}-${GOARCH_NAME}.tar.gz"
+          make build VERSION="$version" GIT_HASH="$short"
+          tar -czf "$out" kdb3 LICENSE README.md
+          shasum -a 256 "$out" | awk '{print $1}' > "${out}.sha256"
 
-      - name: Upload release assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          gh release upload "$TAG" \
-            "${ASSET_BASE}.tar.gz" \
-            "${ASSET_BASE}.tar.gz.sha256" \
-            --clobber
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kdb3-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            kdb3-${{ needs.gate.outputs.tag }}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+            kdb3-${{ needs.gate.outputs.tag }}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
 
-  checksums:
-    name: SHA256SUMS
-    needs: [prepare, build]
+  publish:
+    name: Publish
+    needs: [gate, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - name: Publish combined SHA256SUMS
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: kdb3-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          SOURCE_SHA: ${{ needs.gate.outputs.sha }}
         run: |
-          gh release download "$TAG" --pattern '*.tar.gz.sha256' --dir sums
-          {
-            echo "# SHA256 checksums for ${TAG}"
-            for f in sums/*.sha256; do
-              base="$(basename "$f" .sha256)"
-              printf '%s  %s\n' "$(tr -d ' \n' < "$f")" "$base"
-            done | sort
-          } > SHA256SUMS
-          gh release upload "$TAG" SHA256SUMS --clobber
+          set -euo pipefail
+          cd dist
+          expected=(
+            "kdb3-${TAG}-linux-amd64.tar.gz"
+            "kdb3-${TAG}-linux-arm64.tar.gz"
+            "kdb3-${TAG}-darwin-amd64.tar.gz"
+            "kdb3-${TAG}-darwin-arm64.tar.gz"
+          )
+          files=()
+          : > SHA256SUMS
+          for base in "${expected[@]}"; do
+            if [ ! -f "$base" ] || [ ! -f "${base}.sha256" ]; then
+              echo "missing archive ${base}" >&2
+              exit 1
+            fi
+            got="$(sha256sum "$base" | awk '{print $1}')"
+            want="$(tr -d '[:space:]' < "${base}.sha256")"
+            if [ "$got" != "$want" ]; then
+              echo "checksum mismatch for ${base}" >&2
+              exit 1
+            fi
+            printf '%s  %s\n' "$got" "$base" >> SHA256SUMS
+            files+=("$base" "${base}.sha256")
+          done
+          extra=()
+          case "$TAG" in
+            *-*) extra+=(--prerelease) ;;
+          esac
+          if gh release view "$TAG" --json isDraft >/tmp/rel.json 2>/dev/null; then
+            if [ "$(jq -r .isDraft /tmp/rel.json)" != "true" ]; then
+              echo "release ${TAG} is already published; refusing to replace assets" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" "${files[@]}" SHA256SUMS --clobber
+            gh release edit "$TAG" --draft=false --verify-tag
+          else
+            gh release create "$TAG" "${files[@]}" SHA256SUMS \
+              --target "$SOURCE_SHA" \
+              --title "$TAG" \
+              --generate-notes \
+              --verify-tag \
+              "${extra[@]}"
+          fi
