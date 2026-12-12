@@ -31,7 +31,7 @@ Document database written in Go with SQLite as storage and query/view engine.
 
 ## Build
 
-Requires Go 1.22+ and CGO (for the in-tree SQLite driver).
+Requires Go 1.26+ and CGO (for the in-tree SQLite driver).
 
 ```sh
 make build          # produces ./kdb3, stamps VERSION + git hash
@@ -97,7 +97,7 @@ Optional HTTP integration coverage (needs Python): `pip install requests pytest`
 
 ### Prerequisites
 
-- **Go 1.22+** with **CGO enabled** — the in-tree SQLite driver is C code
+- **Go 1.26+** with **CGO enabled** — the in-tree SQLite driver is C code
 - A **C compiler** (`gcc` or `clang`) plus standard build tools
 - **`make`** for the helper targets below
 - _(optional)_ **Python 3** with `requests` + `pytest` for the HTTP integration suite

@@ -117,10 +117,10 @@ func (t T) step(s *Stmt, wantRow bool) {
 func (t T) stepErr(s *Stmt) {
 	haveRow, haveErr := s.Step()
 	if haveErr == nil {
-		t.Fatalf(cl("s.Step() expected an error; got success"))
+		t.Fatalf("%s", cl("s.Step() expected an error; got success"))
 	}
 	if haveRow {
-		t.Fatalf(cl("s.Step() expected an error; which it got, but it also got a row"))
+		t.Fatalf("%s", cl("s.Step() expected an error; which it got, but it also got a row"))
 	}
 }
 
@@ -305,7 +305,7 @@ func TestScan(T *testing.T) {
 			if !reflect.DeepEqual(have.Writer, want.Writer) {
 				t.Errorf(cl("not deep equal:  expected\n%#v; got\n%#v"), want.Writer, have.Writer)
 			}
-			t.Fatalf(cl("Failed"))
+			t.Fatalf("%s", cl("Failed"))
 		}
 		skipCols = append(skipCols, nil)
 	}
