@@ -181,6 +181,7 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.gate.outputs.tag }}
           SOURCE_SHA: ${{ needs.gate.outputs.sha }}
         run: |
