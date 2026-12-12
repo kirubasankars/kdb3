@@ -183,7 +183,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.gate.outputs.tag }}
-          SOURCE_SHA: ${{ needs.gate.outputs.sha }}
         run: |
           set -euo pipefail
           cd dist
@@ -221,8 +220,10 @@ jobs:
             gh release upload "$TAG" "${files[@]}" SHA256SUMS --clobber
             gh release edit "$TAG" --draft=false --verify-tag
           else
+            # Do not pass --target. The tag already selects the commit. Passing the
+            # tag commit makes GitHub compare workflow files with the default
+            # branch, which GITHUB_TOKEN is not allowed to do.
             gh release create "$TAG" "${files[@]}" SHA256SUMS \
-              --target "$SOURCE_SHA" \
               --title "$TAG" \
               --generate-notes \
               --verify-tag \
