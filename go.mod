@@ -3,7 +3,7 @@ module kdb3
 go 1.22
 
 require (
-	github.com/gorilla/mux v1.8.0
+	github.com/gorilla/mux v1.8.1
 	github.com/prometheus/client_golang v1.20.5
 	github.com/valyala/fastjson v1.6.3
 )
